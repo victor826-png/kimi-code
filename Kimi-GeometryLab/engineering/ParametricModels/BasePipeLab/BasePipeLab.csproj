@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../engines/PicoGK/PicoGK.csproj" />
+    <Compile Include="../../../engines/LEAP71_ShapeKernel/ShapeKernel/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../../engines/PicoGK.Legacy/build-legacy/artifacts/runtimes/linux-x64/native/picogk.26.so"
+          Link="picogk.26.so"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../engines/PicoGK.Legacy/build-legacy/artifacts/runtimes/linux-x64/native/libtbb.so.12"
+          Link="libtbb.so.12"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
