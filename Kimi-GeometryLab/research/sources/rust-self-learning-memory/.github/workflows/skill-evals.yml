@@ -1,0 +1,277 @@
+---
+# K3.1b / W2.1b — Skill eval schema + gate-contract CI parity
+# Lightweight: bash + jq + rg only (no Rust compile).
+name: Skill Evals
+
+"on":
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    # Weekly full skill-eval suite (Sunday 04:00 UTC)
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Reason for manual skill-evals run'
+        required: false
+        default: 'Manual skill-evals run'
+      full_suite:
+        description: 'Run full skill eval suite (not only fixtures/--changed)'
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  skill-evals:
+    name: Skill schema + evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so --changed can diff against origin/main
+          fetch-depth: 0
+
+      - name: Ensure origin/main for changed-skill diff
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+            git fetch --no-tags origin main:refs/remotes/origin/main
+          fi
+          git rev-parse --verify origin/main
+
+      - name: Install jq and ripgrep
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq ripgrep
+
+      - name: Skill catalog determinism (compile --check)
+        # Fails if skill-catalog.generated.json drifts from a fresh
+        # deterministic generation, or if any defined skill lacks a route.
+        run: |
+          chmod +x scripts/compile-skill-contracts.sh scripts/validate-skill-routes.sh
+          ./scripts/compile-skill-contracts.sh --check
+
+      - name: Required aggregate fixtures
+        # Regression for the false-green CI / Required aggregate: evaluator
+        # accepts ONLY success; waiter/anchor topology fails the guard.
+        run: |
+          chmod +x scripts/test-workflow-guards.sh
+          ./scripts/test-workflow-guards.sh --required-aggregate
+
+      - name: Gate contract (default)
+        run: |
+          chmod +x scripts/validate-gate-contract.sh scripts/run-evals.sh
+          ./scripts/validate-gate-contract.sh
+
+      - name: Gate contract (CI parity)
+        run: ./scripts/validate-gate-contract.sh --ci-parity
+
+      - name: Harness entrypoint contract
+        # cargo-free stubs on a private PATH: the compatibility shim must delegate with
+        # the exact sensor argv, propagate failures, and never report PASS for a check
+        # that could not run (issue #1246).
+        run: |
+          chmod +x scripts/test-harness-entrypoint.sh
+          ./scripts/test-harness-entrypoint.sh
+
+      - name: Schema/SQL column contract (ACT-406)
+        # Hand-written INSERT column lists must exist in the Turso CREATE TABLE
+        # DDL. Cargo-free; a self-test proves the check is load-bearing before
+        # the real crate is scanned (the v0.1.45 nightly-red class of bug).
+        run: |
+          chmod +x scripts/validate-schema-sql.sh
+          ./scripts/validate-schema-sql.sh --self-test
+          ./scripts/validate-schema-sql.sh
+
+      - name: Release/publish workflow fixtures (W2.4)
+        # cargo-free; asserts tag-only release authority (no workflow_dispatch)
+        # and publish truth: --locked, bounded propagation polling, and
+        # dependency-closure failure semantics for single-crate dispatch.
+        run: |
+          chmod +x scripts/test-release-workflow.sh
+          ./scripts/test-release-workflow.sh --publish-fixtures
+
+      - name: Skill-eval schema fixtures
+        run: ./scripts/run-evals.sh --fixtures
+
+      - name: Changed skill evals (pull requests)
+        if: github.event_name == 'pull_request'
+        run: ./scripts/run-evals.sh --changed
+
+      - name: Full skill eval suite
+        # Weekly schedule always; workflow_dispatch when full_suite input is true
+        # (default true). PRs use fixtures + --changed only.
+        if: >-
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.full_suite == true)
+        run: ./scripts/run-evals.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Skill Evals / Gate Contract"
+            echo ""
+            echo "| Check | When |"
+            echo "|-------|------|"
+            echo "| compile-skill-contracts --check | always |"
+            echo "| test-workflow-guards --required-aggregate | always |"
+            echo "| validate-gate-contract | always |"
+            echo "| validate-gate-contract --ci-parity | always |"
+            echo "| validate-schema-sql --self-test | always |"
+            echo "| validate-schema-sql | always |"
+            echo "| test-release-workflow --publish-fixtures | always |"
+            echo "| run-evals --fixtures | always |"
+            echo "| run-evals --changed | pull_request |"
+            echo "| run-evals (full) | schedule / workflow_dispatch |"
+            echo ""
+            echo "Event: \`${{ github.event_name }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Issue #1247 - the routing docs name a pinned do-harness version and write the
+  # completion contract as `do-harness verify --set verification --strict --record`.
+  # This job provisions that published binary from its release checksum and asks the
+  # CLI whether the contract is still true. No cargo, no sensor suite: the expensive
+  # validation stays in ci.yml, and the probes here prove option/config/JSON/exit-code
+  # compatibility against the tracked release.
+  #
+  # Issue #1387 - no harness version is written into this file. The tracked release is
+  # resolved once, from scripts/do-harness-version.txt through the shared parser that
+  # scripts/check-do-harness-compat.sh also runs, and that resolution happens before
+  # anything is downloaded. The one-entry matrix this replaces accepted a value matching
+  # either `pin` or `validated_through`, so a partial edit raising only one of the two
+  # left the job green at the old pin while nothing exercised the newly claimed version;
+  # the parser requires the two fields to name the same release. A synchronized bump is
+  # now a one-file change with no YAML edit.
+  harness-compat:
+    name: Harness CLI contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve the tracked do-harness version
+        # Cheap and local: the parser refuses a missing file, a missing or duplicated
+        # key, an empty or malformed value and any disagreement between `pin` and
+        # `validated_through`, naming the offending line. Because it runs first and
+        # reads only tracked bytes, an unusable reference fails the job before the
+        # download step below can provision a binary.
+        run: |
+          set -euo pipefail
+          if ! version=$(bash scripts/lib/do-harness-pin.sh); then
+            echo "::error::scripts/do-harness-version.txt was refused by scripts/lib/do-harness-pin.sh (diagnostic above, naming the line); nothing was downloaded."
+            exit 1
+          fi
+          echo "Tracked do-harness release: $version"
+          echo "DH_VERSION=$version" >>"$GITHUB_ENV"
+
+      - name: Install jq
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq
+
+      - name: Download and checksum-verify the published binary
+        # The version reaches the shell from a tracked file, never from an expression,
+        # so there is no interpolation surface here and no value to keep in sync by hand.
+        run: |
+          set -euo pipefail
+          : "${DH_VERSION:?the resolve step did not export DH_VERSION, so no version was provisioned}"
+          v="$DH_VERSION"
+          asset="do-harness-v${v}-x86_64-unknown-linux-musl.tar.gz"
+          work="$RUNNER_TEMP/do-harness"
+          mkdir -p "$work"
+          cd "$work"
+          gh release download "v${v}" --repo d-o-hub/do-harness --pattern "$asset" --pattern checksums.txt
+          # Fail closed: `sha256sum --check` on an empty filter input exits 0, so the
+          # checksums entry has to be proven present before it is trusted.
+          if ! grep -qF "$asset" checksums.txt; then
+            echo "::error::checksums.txt for v${v} has no entry for $asset"
+            exit 1
+          fi
+          grep -F "$asset" checksums.txt | sha256sum --check --strict
+          tar -xzf "$asset"
+          bin=$(find . -type f -name do-harness | head -1)
+          test -n "$bin"
+          chmod +x "$bin"
+          {
+            echo "DO_HARNESS_BIN=$work/$bin"
+            echo "DH_BINARY_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
+          } >> "$GITHUB_ENV"
+          echo "Installed $("$bin" --version) at $work/$bin"
+
+      - name: Compatibility probe (pin, prose, option surface, sensor pack)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/check-do-harness-compat.sh
+          # --offline, deliberately: the probe's last step executes a real workspace
+          # sensor, and fmt's argv is `cargo fmt`, so on this cargo-free runner the
+          # sensor cannot spawn and exit_code comes back null - a violation by design,
+          # because an unspawnable configured sensor is exactly what the probe exists
+          # to catch. Real execution is proven in CI by the status-contract probe,
+          # which runs its fixture sensors through `bash`.
+          ./scripts/check-do-harness-compat.sh \
+            --offline \
+            --bin "$DO_HARNESS_BIN" \
+            --expect-version "$DH_VERSION" \
+            --expect-sha256 "$DH_BINARY_SHA256"
+
+      - name: Status-contract probe (exit codes, JSON schema, --strict, --record)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/check-do-harness-doctrine.sh
+          ./scripts/check-do-harness-doctrine.sh \
+            --bin "$DO_HARNESS_BIN" \
+            --expect-version "$DH_VERSION"
+
+      - name: Generated CLI reference matches the pinned binary
+        # docs/cli.md and the README command index are rendered from the CLI
+        # definitions, so they cannot drift from the binary the gate pins. `--write`
+        # is refused here on purpose: CI reports the drift, it never repairs it.
+        run: |
+          set -euo pipefail
+          "$DO_HARNESS_BIN" docs sync
+
+      - name: Contract cases (fixture-proven detectors)
+        # The stub-driven mutations do not use the provisioned binary; they prove the
+        # two probes above cannot pass vacuously.
+        run: |
+          set -euo pipefail
+          chmod +x scripts/test-do-harness-compat.sh
+          ./scripts/test-do-harness-compat.sh
+
+      - name: Job summary
+        if: always()
+        run: |
+          set -uo pipefail
+          version="${DH_VERSION:-unresolved (scripts/do-harness-version.txt was refused)}"
+          {
+            echo "### Harness CLI contract"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Tracked release | \`v${version}\` |"
+            echo "| Source | \`scripts/do-harness-version.txt\` via \`scripts/lib/do-harness-pin.sh\` (\`pin\` == \`validated_through\`) |"
+            echo "| Binary | \`${DO_HARNESS_BIN:-not provisioned}\` |"
+            echo "| Binary sha256 | \`${DH_BINARY_SHA256:-none}\` |"
+            echo ""
+            echo "The version above is resolved from the tracked file at run time; this workflow holds no copy of it."
+          } >>"$GITHUB_STEP_SUMMARY"

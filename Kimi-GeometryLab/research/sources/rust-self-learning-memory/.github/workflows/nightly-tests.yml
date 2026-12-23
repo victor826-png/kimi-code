@@ -1,0 +1,382 @@
+---
+name: Nightly Full Tests
+
+# Runs all tests including slow integration tests marked with #[ignore]
+# Triggered on schedule (nightly) and before releases
+
+"on":
+  schedule:
+    # Run at 2 AM UTC every day
+    - cron: '0 2 * * *'
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      run_slow_tests:
+        description: 'Run slow integration tests'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  checks: write
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Isolated Turso Native Tests job — failures MUST be visible (no continue-on-error):
+  # libsql native crashes/timeouts have to produce a non-green signal, never a silent skip.
+  isolated-turso-native-tests:
+    name: Isolated Turso Native Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          job-name: nightly-turso-native
+          install-nextest: "true"
+          save-cache: "false"
+
+      - name: Run isolated Turso native ignored tests
+        id: turso_tests
+        env:
+          # `--message-format libtest-json` is experimental and refuses to run
+          # without this flag, which would otherwise make the job fail before
+          # any test executes (as it did for the first three nightlies).
+          NEXTEST_EXPERIMENTAL_LIBTEST_JSON: 1
+        run: |
+          mkdir -p target/turso-reports
+          echo "=== Running isolated Turso native tests ==="
+          status=0
+          nix develop --command cargo nextest run -p do-memory-storage-turso --test security_tests --run-ignored all \
+            --message-format libtest-json > target/turso-reports/security_tests_report.json || status=1
+          nix develop --command cargo nextest run -p do-memory-storage-turso --run-ignored only \
+            --message-format libtest-json > target/turso-reports/ignored_turso_report.json || status=1
+          # `multi_dimension_routing` and `phase1_validation` require the
+          # `turso_multi_dimension` schema, so the package-wide run above no
+          # longer even builds them. Run them explicitly with the feature
+          # enabled — otherwise the suites would silently disappear from
+          # nightly. `--run-ignored all`, not `only`: with the feature on,
+          # phase1_validation's `cfg_attr(not(feature = …), ignore)` no longer
+          # marks its tests ignored, and `only` would filter all of them out.
+          nix develop --command cargo nextest run -p do-memory-storage-turso \
+            --features turso_multi_dimension \
+            --test multi_dimension_routing --test phase1_validation --run-ignored all \
+            --message-format libtest-json > target/turso-reports/multi_dimension_report.json || status=1
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Isolated Turso native tests failed or timed out — inspect the uploaded report"
+          fi
+          exit "$status"
+
+      - name: Upload Turso test artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: isolated-turso-native-test-results
+          path: target/turso-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Run all tests including slow ones
+  full-test-suite:
+    name: Full Test Suite (including slow tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # Tier 1: Maximize build space
+      - name: Maximize build space
+        if: runner.os == 'Linux'
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Check disk space before build
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      # Tier 2: Aggressive cleanup after checkout
+      - name: Free disk space (aggressive)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /usr/local/lib/android
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /opt/hostedtoolcache/PyPy
+          docker system prune -af --volumes || true
+          sudo apt-get clean
+          sudo apt-get autoclean
+          df -h
+
+      - name: Check disk space after cleanup
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          job-name: nightly-full-test-suite
+          install-nextest: "true"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check disk space before regular tests
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+          if [ "$AVAILABLE" -lt 5 ]; then
+            echo "❌ ERROR: Insufficient disk space (${AVAILABLE}G < 5G required)"
+            df -h
+            exit 1
+          fi
+          echo "✅ Sufficient disk space available: ${AVAILABLE}G"
+
+      - name: Ignored-test ceiling ratchet
+        run: ./scripts/check-ignored-tests.sh
+
+      - name: Run regular tests
+        env:
+          NEXTEST_EXPERIMENTAL_LIBTEST_JSON: 1
+        run: |
+          mkdir -p "$CARGO_TARGET_DIR/nextest/nightly"
+          nix develop --command cargo nextest run --profile ci --lib --all --test-threads=4 \
+            --message-format libtest-json > "$CARGO_TARGET_DIR/nextest/nightly/report.json"
+          nix develop --command cargo nextest run --profile ci --tests --all --test-threads=4 \
+            -E 'not binary(compliance)'
+
+      - name: Cleanup after regular tests
+        run: |
+          echo "=== Cleaning up after regular tests ==="
+          df -h
+          sudo rm -rf "$CARGO_TARGET_DIR"/debug/deps/*.o
+          sudo rm -rf "$CARGO_TARGET_DIR"/debug/deps/*.a
+          sudo rm -rf "$CARGO_TARGET_DIR"/debug/.fingerprint
+          sudo rm -rf "$CARGO_TARGET_DIR"/release/deps/*.o 2>/dev/null || true
+          sudo rm -rf "$CARGO_TARGET_DIR"/release/deps/*.a 2>/dev/null || true
+          sudo rm -rf ~/.cargo/registry/src/*/cargo-*
+          sudo apt-get clean || true
+          sudo apt-get autoclean || true
+          docker system prune -af --volumes || true
+          df -h
+
+      - name: Check disk space before slow tests
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+          if [ "$AVAILABLE" -lt 5 ]; then
+            echo "❌ ERROR: Insufficient disk space (${AVAILABLE}G < 5G required)"
+            df -h
+            exit 1
+          fi
+          echo "✅ Sufficient disk space available: ${AVAILABLE}G"
+
+      - name: Run slow integration tests (ignored tests)
+        # yamllint disable rule:line-length
+        run: |
+          # Run tests marked with #[ignore]
+          # These are slow integration tests that timeout in regular CI
+          #
+          # Tier 1: Run slow do-memory-core integration tests
+          # Exclude test_pattern_accuracy_measurement (non-deterministic in CI)
+          nix develop --command cargo nextest run -p do-memory-core --run-ignored only \
+            -E 'not test(test_pattern_accuracy_measurement)'
+          #
+          # Tier 2: Run non-Turso integration tests
+          # Exclusions:
+          # - package(do-memory-storage-turso): All 70 tests blocked by libsql bug (ADR-027)
+          # - test(quality_gate_): Runs heavy external processes (cargo clippy)
+          # - test(test_update_command_): CLI subprocess tests timeout in CI
+          # - test(test_wasi_): WASI implementation gaps (ADR-041)
+          # - test(test_simple_execution|test_console_output|test_syntax_error|test_runtime_error): Flaky sandbox timing (ADR-041)
+          nix develop --command cargo nextest run --all --run-ignored only \
+            -E 'not (package(do-memory-storage-turso) | test(quality_gate_) | test(test_update_command_) | test(test_wasi_) | test(test_simple_execution) | test(test_console_output) | test(test_syntax_error) | test(test_runtime_error) | test(should_scale_processing_with_different_worker_counts))'
+        env:
+          # yamllint enable rule:line-length
+          RUST_TEST_THREADS: 2
+
+      # W2.5b: extract + upload reports BEFORE cleanup (cargo clean wipes target/)
+      - name: Extract trend metrics
+        if: always()
+        run: |
+          mkdir -p metrics/trends
+          DATE=$(date +%Y-%m-%d)
+          echo "date,total,passed,failed,ignored" > metrics/trends/test-stats-${DATE}.csv
+          # Parse nextest-json to extract metrics
+          if [ -f "$CARGO_TARGET_DIR/nextest/nightly/report.json" ]; then
+            TOTAL=$(jq '.summary.total' "$CARGO_TARGET_DIR/nextest/nightly/report.json")
+            PASSED=$(jq '.summary.passed' "$CARGO_TARGET_DIR/nextest/nightly/report.json")
+            FAILED=$(jq '.summary.failed' "$CARGO_TARGET_DIR/nextest/nightly/report.json")
+            IGNORED=$(jq '.summary.ignored' "$CARGO_TARGET_DIR/nextest/nightly/report.json")
+            echo "${DATE},${TOTAL},${PASSED},${FAILED},${IGNORED}" >> metrics/trends/test-stats-${DATE}.csv
+          else
+             # Fallback if report not found
+             echo "${DATE},0,0,0,0" >> metrics/trends/test-stats-${DATE}.csv
+          fi
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: nightly-test-results
+          path: |
+            ${{ env.CARGO_TARGET_DIR }}/debug/nextest/
+            ${{ env.CARGO_TARGET_DIR }}/nextest/nightly/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload trend metrics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: nightly-test-trends
+          path: metrics/trends/
+          retention-days: 90
+
+      - name: Cleanup artifacts after slow tests
+        if: always()
+        run: |
+          echo "=== Final cleanup after slow tests ==="
+          df -h
+          cargo clean || true
+          sudo rm -rf "$CARGO_TARGET_DIR"/debug
+          sudo rm -rf "$CARGO_TARGET_DIR"/release
+          sudo apt-get clean || true
+          sudo apt-get autoclean || true
+          df -h
+
+  # Run slow tests on ubuntu only (macOS not needed for slow test coverage)
+  cross-platform-slow-tests:
+    name: Slow Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Maximize build space (Linux)
+        if: runner.os == 'Linux'
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Free disk space (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          echo "=== Freeing Disk Space on macOS ==="
+          # Remove Xcode simulators to free space
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches || true
+          sudo rm -rf ~/Library/Caches/Homebrew || true
+          # Clean up any old logs
+          sudo rm -rf /private/var/log/diagnosticPerusal || true
+          df -h
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Nix
+        if: matrix.os == 'ubuntu-latest'
+        uses: ./.github/actions/setup-nix
+
+      # Tier 2: Aggressive cleanup after checkout (matches full-test-suite)
+      - name: Free disk space (aggressive)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /usr/local/lib/android
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /opt/hostedtoolcache/PyPy
+          docker system prune -af --volumes || true
+          sudo apt-get clean
+          sudo apt-get autoclean
+          df -h
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          job-name: nightly-cross-platform-${{ matrix.os }}
+          install-nextest: "true"
+          cache-key: ${{ matrix.os }}-slow-tests
+          save-cache: "false"
+
+      - name: Check disk space before slow tests
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//' || echo "10")
+          echo "Available space: ${AVAILABLE}G"
+          if [ "$AVAILABLE" -lt 5 ]; then
+            echo "❌ ERROR: Insufficient disk space (${AVAILABLE}G < 5G required)"
+            df -h
+            exit 1
+          fi
+          echo "✅ Sufficient disk space available: ${AVAILABLE}G"
+
+      - name: Run slow integration tests
+        # yamllint disable rule:line-length
+        run: |
+          # Tier 1: Run slow do-memory-core integration tests
+          # Exclude test_pattern_accuracy_measurement (non-deterministic in CI)
+          nix develop --command cargo nextest run -p do-memory-core --run-ignored only \
+            -E 'not test(test_pattern_accuracy_measurement)'
+          #
+          # Tier 2: Run non-Turso integration tests
+          # Exclusions:
+          # - package(do-memory-storage-turso): All 70 tests blocked by libsql bug (ADR-027)
+          # - test(quality_gate_): Runs heavy external processes (cargo clippy)
+          # - test(test_update_command_): CLI subprocess tests timeout in CI
+          # - test(test_wasi_): WASI implementation gaps (ADR-041)
+          # - test(test_simple_execution|test_console_output|test_syntax_error|test_runtime_error): Flaky sandbox timing (ADR-041)
+          nix develop --command cargo nextest run --all --run-ignored only \
+            -E 'not (package(do-memory-storage-turso) | test(quality_gate_) | test(test_update_command_) | test(test_wasi_) | test(test_simple_execution) | test(test_console_output) | test(test_syntax_error) | test(test_runtime_error) | test(should_scale_processing_with_different_worker_counts))'
+        env:
+          # yamllint enable rule:line-length
+          RUST_TEST_THREADS: 1
+
+  # Summary job
+  nightly-summary:
+    name: Nightly Summary
+    needs: [isolated-turso-native-tests, full-test-suite, cross-platform-slow-tests]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check results
+        run: |
+          if [ "${{ needs.full-test-suite.result }}" == "failure" ] || \
+             [ "${{ needs.isolated-turso-native-tests.result }}" == "failure" ] || \
+             [ "${{ needs.cross-platform-slow-tests.result }}" == "failure" ]; then
+            echo "❌ Some nightly tests failed"
+            exit 1
+          else
+            echo "✅ All required nightly tests passed"
+          fi

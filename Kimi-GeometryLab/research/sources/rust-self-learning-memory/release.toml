@@ -1,0 +1,53 @@
+# release.toml - Cargo release configuration
+# See: https://github.com/crate-ci/cargo-release
+
+[workspace]
+# Version management
+allow-branch = ["main", "release/*"]
+consolidate-commits = true
+consolidate-pushes = true
+
+# Git settings
+sign-commit = false
+sign-tag = false
+push = true
+
+# Publishing
+publish = false  # Enable after first manual publish
+registry = "crates-io"
+
+# Release commit message
+pre-release-commit-message = "release: v{{version}}"
+tag-message = "Release v{{version}}"
+tag-name = "v{{version}}"
+
+# Changelog integration
+pre-release-hook = ["./scripts/update-changelog.sh"]
+
+# Individual crate settings
+[package.do-memory-core]
+publish = true
+
+[package.do-memory-storage-turso]
+publish = true
+
+[package.do-memory-storage-redb]
+publish = true
+
+[package.do-memory-mcp]
+publish = true
+
+[package.do-memory-cli]
+publish = false  # Distributed as binary
+
+[package.do-memory-test-utils]
+publish = false  # Internal use only
+
+[package.do-memory-benches]
+publish = false
+
+[package.e2e-tests]
+publish = false
+
+[package.do-memory-examples]
+publish = false

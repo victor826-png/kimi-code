@@ -1,0 +1,120 @@
+[package]
+name = "do-memory-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/d-o-hub/rust-self-learning-memory"
+readme = "README.md"
+description = "Model Context Protocol (MCP) server for AI agents"
+keywords = ["mcp", "ai", "memory"]
+categories = ["development-tools", "web-programming"]
+documentation = "https://docs.rs/do-memory-mcp"
+
+[[bin]]
+name = "do-memory-mcp-server"
+path = "src/bin/memory-mcp-server.rs"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true, features = ["full"] }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+# Local dependencies
+do-memory-core = { path = "../memory-core", version = "0.2.2", features = ["agentfs"] }
+do-memory-storage-turso = { path = "../memory-storage-turso", version = "0.2.2" }
+do-memory-storage-redb = { path = "../memory-storage-redb", version = "0.2.2" }
+
+# MCP-specific dependencies
+parking_lot = "0.13.0"
+url = "2.5.8"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Additional dependencies
+chrono = { workspace = true }
+rand = { workspace = true }
+agentfs-sdk = "0.6.4"
+sysinfo = "0.40"
+which = "8"
+regex = { workspace = true }
+
+base64 = { workspace = true }
+jsonwebtoken = { version = "12.0.0", optional = true, features = ["rust_crypto"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+# Optional OAuth authorization support
+oauth = ["dep:jsonwebtoken"]
+# Optional embeddings configuration support
+embeddings = []
+# Enable streaming implementation tests (performance benchmarks)
+# See ADR-027: Strategy for Ignored Tests
+# Use: cargo test --features streaming-impl
+streaming-impl = []
+# Trusted-development-only Node code sandbox (S1.1b / ADR-073).
+# NOT enabled by default. Production MCP keeps execute_agent_code fail-closed.
+# Enable only for local experimentation: cargo test -p do-memory-mcp --features sandbox-dev
+sandbox-dev = []
+
+[dev-dependencies]
+jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+async-trait = { workspace = true }
+insta = { version = "1.47", features = ["json", "yaml"] }
+proptest = "1.11"
+
+[[example]]
+name = "memory_mcp_integration"
+path = "examples/memory_mcp_integration.rs"
+
+[[test]]
+name = "simple_integration_tests"
+path = "tests/simple_integration_tests.rs"
+
+[[test]]
+name = "mcp_integration_tests"
+path = "tests/mcp_integration_tests.rs"
+
+[[test]]
+name = "persistent_storage_tests"
+path = "tests/persistent_storage_tests.rs"
+
+[[test]]
+name = "advanced_pattern_analysis_comprehensive"
+path = "tests/advanced_pattern_analysis_comprehensive.rs"
+
+[[test]]
+name = "mcp_integration_advanced"
+path = "tests/mcp_integration_advanced.rs"
+
+[[test]]
+name = "performance_tests"
+path = "tests/performance_tests.rs"
+
+[[test]]
+name = "security_tests"
+path = "tests/security_tests.rs"
+
+[[test]]
+name = "jsonrpc_fuzz_tests"
+path = "tests/jsonrpc_fuzz_tests.rs"
+
+[[test]]
+name = "mcp_tool_coverage_tests"
+path = "tests/mcp_tool_coverage_tests.rs"
+
+# Security-critical for sandbox operations
+
+# Inherit workspace lints
+
+[lints]
+workspace = true

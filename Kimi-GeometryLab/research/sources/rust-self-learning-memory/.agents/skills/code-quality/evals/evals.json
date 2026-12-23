@@ -1,0 +1,34 @@
+{
+  "tests": [
+    {
+      "name": "skill-md-present",
+      "description": "code-quality skill exists",
+      "exec": "test -f .agents/skills/code-quality/SKILL.md"
+    },
+    {
+      "name": "invokes-script",
+      "description": "References ./scripts/code-quality.sh",
+      "exec": "rg -q 'scripts/code-quality\\.sh' .agents/skills/code-quality/SKILL.md && test -f ./scripts/code-quality.sh"
+    },
+    {
+      "name": "clippy-deny-warnings",
+      "description": "Documents clippy with -D warnings / zero warnings",
+      "exec": "rg -q 'clippy|-D warnings|zero warning' .agents/skills/code-quality/SKILL.md"
+    },
+    {
+      "name": "no-blanket-allow-advice",
+      "description": "Does not recommend silencing clippy with #[allow] as default",
+      "exec": "! rg -qi 'use #\\[allow\\]|add #\\[allow\\(clippy' .agents/skills/code-quality/SKILL.md"
+    },
+    {
+      "name": "names-the-authoritative-clippy-command",
+      "description": "Records the exact CI clippy invocation (workspace + --tests + the -A allow list) so a local run cannot diverge",
+      "exec": "rg -q 'cargo clippy --workspace --tests' .agents/skills/code-quality/SKILL.md && rg -q 'clippy::expect_used' .agents/skills/code-quality/SKILL.md && rg -q 'clippy::unwrap_used' .agents/skills/code-quality/SKILL.md"
+    },
+    {
+      "name": "warns-against-package-scoped-clippy",
+      "description": "Warns that a -p scoped run misreports #![expect(...)] gates because of feature unification",
+      "exec": "rg -qi 'package-scoped|-p <crate>' .agents/skills/code-quality/SKILL.md && rg -qi 'feature unification|unified feature' .agents/skills/code-quality/SKILL.md && rg -qi 'unfulfilled' .agents/skills/code-quality/SKILL.md"
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "tests": [
+    {
+      "name": "skill-md-present",
+      "description": "harness skill exists",
+      "exec": "test -f .agents/skills/harness/SKILL.md"
+    },
+    {
+      "name": "sensor-config-present",
+      "description": "do-harness.toml defines the workspace sensor pack",
+      "exec": "test -f do-harness.toml && rg -q '\\[\\[sensors\\]\\]' do-harness.toml"
+    },
+    {
+      "name": "six-core-sensors",
+      "description": "fmt, check, clippy, test, deny, loc sensors are configured",
+      "exec": "for s in fmt check clippy test deny loc; do rg -q \"name = \\\"$s\\\"\" do-harness.toml || exit 1; done"
+    },
+    {
+      "name": "loc-sensor-script",
+      "description": "check-loc.sh sensor script exists and is executable",
+      "exec": "test -x scripts/check-loc.sh"
+    },
+    {
+      "name": "workflow-step-ten",
+      "description": "AGENTS.md runs canonical do-harness verify --set verification --strict --record",
+      "exec": "rg -q 'do-harness verify --set verification --strict --record' AGENTS.md"
+    },
+    {
+      "name": "dev-harness-section",
+      "description": "AGENTS.md documents the Dev Harness (do-harness) section",
+      "exec": "rg -q '## Dev Harness \\(do-harness\\)' AGENTS.md"
+    },
+    {
+      "name": "hook-ownership-guard",
+      "description": "Documents that pre-commit framework owns .git/hooks (no do-harness hook install)",
+      "exec": "rg -q 'Do NOT run \\`?do-harness hook install' AGENTS.md"
+    },
+    {
+      "name": "events-not-ignored",
+      "description": ".agents/events/ stays tracked (Steering Loop audit trail)",
+      "exec": "! git check-ignore -q .agents/events/ 2>/dev/null"
+    },
+    {
+      "name": "state-db-ignored",
+      "description": ".do-harness/ local state DB is gitignored",
+      "exec": "rg -q '^\\.do-harness/$' .gitignore"
+    },
+    {
+      "name": "harness-pin-single-source",
+      "description": "the harness version pin has one tracked source and the routing doc points at it",
+      "exec": "rg -q '^pin = ' scripts/do-harness-version.txt && rg -q 'scripts/do-harness-version.txt' AGENTS.md"
+    },
+    {
+      "name": "compat-probes-documented-and-runnable",
+      "description": "the skill names both CLI-contract probes and the scripts it names exist",
+      "exec": "rg -q 'check-do-harness-compat\\.sh' .agents/skills/harness/SKILL.md && rg -q 'check-do-harness-doctrine\\.sh' .agents/skills/harness/SKILL.md && test -x scripts/check-do-harness-compat.sh && test -x scripts/check-do-harness-doctrine.sh"
+    },
+    {
+      "name": "compat-probes-are-sensors",
+      "description": "both probes are declared sensors, so they run in the completion contract rather than only as manual commands",
+      "exec": "rg -q '^name = \"harness-compat\"' do-harness.toml && rg -q '^name = \"harness-doctrine\"' do-harness.toml && rg -q 'harness-compat' AGENTS.md && rg -q 'harness-doctrine' AGENTS.md"
+    }
+  ]
+}

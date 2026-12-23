@@ -1,0 +1,71 @@
+[profile.default]
+# This profile gates local releases (`release-manager ship`), but it is the only
+# one with no retries and the tightest cap, so a test starved by the CLI-wave
+# tests on a 4-core dev box is killed mid-run while passing. Measured: the
+# cli_workflows waves legitimately take 150-380s each on the slowest dev box, and
+# a 37s unit test (do-memory-cli simple_config_tests) was starved past 120s while
+# they held all cores. One retry (run serially after the pass) matches the
+# precedent in `ci` (2) and `nightly` (1) and cannot mask a deterministic
+# failure - only transient starvation.
+retries = 1
+slow-timeout = { period = "120s", terminate-after = 2 }
+fail-fast = false
+
+[profile.ci]
+retries = 2
+# Hard wall for the whole run, below the CI job/step timeouts. nextest
+# terminates the run and each test's process group, so it still works when the
+# external `timeout` binary is absent (macOS) or the wrapper cannot reap
+# children. The longest observed CI run is ~27 min (macOS multi-platform).
+# https://nexte.st/docs/features/slow-tests/#setting-a-global-timeout
+global-timeout = "35m"
+slow-timeout = { period = "60s", terminate-after = 3 }
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "target/nextest/ci/junit.xml"
+store-success-output = false
+store-failure-output = true
+
+[profile.nightly]
+retries = 1
+slow-timeout = { period = "120s", terminate-after = 2 }
+failure-output = "final"
+status-level = "skip"
+
+# Whole-binary overrides for the CLI-wave tests: each spawns the debug CLI
+# binary once per command, so runtime tracks machine speed rather than the code
+# under test. Measured uncapped on the slowest dev box (4-core ULV, sequential,
+# idle): bulk_operations 134.5s, relationship_command_tests 179.0s,
+# pattern_discovery 400.5s. The default 120s cap killed them mid-run while they
+# were still passing, so each binary gets a cap above its slowest test.
+# CI's `ci` profile is left untouched: it retries twice and passes on its runners.
+[[profile.default.overrides]]
+filter = "package(e2e-tests) and binary(cli_workflows)"
+slow-timeout = { period = "240s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = "package(do-memory-cli) and binary(relationship_command_tests)"
+slow-timeout = { period = "240s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(e2e-tests) and test(quality_gate_performance_regression)"
+slow-timeout = { period = "180s", terminate-after = 2 }
+
+# Pattern discovery e2e spawns multiple CLI processes; the default profile now
+# covers it through the `binary(cli_workflows)` override above (measured 400.5s
+# uncapped, cap 480s). CI's `ci` profile keeps 90s x 3 = 270s: its runners stay
+# well inside it and retry twice.
+[[profile.ci.overrides]]
+filter = "package(e2e-tests) and test(test_pattern_discovery)"
+slow-timeout = { period = "90s", terminate-after = 3 }
+
+# Pattern accuracy gate shells out to a nested `cargo test -p do-memory-core`
+# build; give it headroom for cold caches (same pattern as the perf gate).
+[[profile.default.overrides]]
+filter = "package(e2e-tests) and test(quality_gate_pattern_accuracy)"
+slow-timeout = { period = "180s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(e2e-tests) and test(quality_gate_pattern_accuracy)"
+slow-timeout = { period = "180s", terminate-after = 2 }

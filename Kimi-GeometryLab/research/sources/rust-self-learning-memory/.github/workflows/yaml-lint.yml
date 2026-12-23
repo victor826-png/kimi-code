@@ -1,0 +1,71 @@
+name: YAML Lint
+
+"on":
+  push:
+    branches: [main, develop]
+    paths:
+      - '**.yml'
+      - '**.yaml'
+      - '.github/workflows/**'
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - '**.yml'
+      - '**.yaml'
+      - '.github/workflows/**'
+
+# Cancel outdated lint runs — keyed on sha so concurrent runs for the same
+# commit dedupe rather than cancelling mid-flight (see #871).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # YAML lint is cheap and path-filtered. Do NOT gate on Quick Check:
+  # wait-on-check with timeout-minutes:15 routinely cancelled after ~15m while
+  # Quick Check was still running (queue + cold cache ~15–20m), which skipped
+  # yamllint/actionlint and left a permanent CANCELLED required-looking check.
+  # #871 fixed running-workflow-name / concurrency but the 15m wait still lost
+  # the race; removing the gate is the permanent fix.
+  yamllint:
+    name: YAML Syntax Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.x'
+
+      - name: Install yamllint
+        run: pip install yamllint==1.35.1
+
+      - name: Run yamllint (entire repo)
+        run: |
+          yamllint -c .yamllint.yml . || (echo "❌ YAML lint failed" && exit 1)
+
+      - name: Validate GitHub Actions workflows
+        run: |
+          yamllint -d \
+            "{extends: default, rules: {line-length: disable, indentation: {spaces: 2}}}" \
+            .github/ || (echo "❌ GitHub Actions YAML lint failed" && exit 1)
+
+  actionlint:
+    name: GitHub Actions Workflow Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run actionlint
+        uses: reviewdog/action-actionlint@baca625080939c679f32b67cc19d618524b0adc2
+        with:
+          fail_level: error
+          filter_mode: nofilter
+          actionlint_flags: -shellcheck=

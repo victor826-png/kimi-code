@@ -1,0 +1,155 @@
+---
+name: Coverage
+
+permissions:
+  contents: read
+  checks: write
+
+"on":
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  # Allow manual trigger
+  workflow_dispatch:
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: coverage-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Comprehensive coverage analysis - runs independently
+  # This job does NOT block the main CI workflow
+  coverage:
+    name: Code Coverage Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write      # Required for Codecov OIDC authentication
+      contents: read
+    timeout-minutes: 60    # Extended timeout for comprehensive coverage
+    steps:
+      # IMPORTANT: Maximize build space MUST run before checkout
+      # This provides 7-8 GB guaranteed space gain via LVM consolidation
+      - name: Maximize build space
+        if: runner.os == 'Linux'
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Log disk usage before
+        run: |
+          echo "=== Disk Usage Before Build ==="
+          df -h /
+          echo ""
+          echo "=== Top 20 Directories by Size ==="
+          du -h -d1 / | sort -hr | head -n 20
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      - name: Setup isolated target dir
+        run: |
+          chmod +x scripts/setup-target-dir.sh
+          ./scripts/setup-target-dir.sh coverage
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          job-name: setup
+          components: llvm-tools-preview
+
+      - name: Install mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+
+      - name: Install cargo-llvm-cov
+        run: cargo install --locked cargo-llvm-cov
+        shell: bash
+
+      - name: Check disk space before coverage
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+
+      - name: Generate Coverage Report (Workspace - PR aligned)
+        run: |
+          echo "Generating coverage report for workspace code..."
+          # Use --workspace so Codecov patch status can map PR diff lines correctly.
+          # Exclude heavy non-gating crates to keep runtime reasonable.
+          # Enable do-memory-mcp/oauth so feature-gated auth code is instrumented
+          # and its tests run (otherwise those changed lines report 0%).
+          timeout 2400s nix develop --command cargo llvm-cov --workspace \
+            --exclude do-memory-benches \
+            --exclude do-memory-examples \
+            --exclude test-utils \
+            --features do-memory-mcp/oauth \
+            --lcov --output-path lcov.info --jobs 4
+          echo "Coverage report generated successfully"
+        env:
+          RUST_LOG: info
+          RUST_BACKTRACE: 1
+
+      - name: Check disk space before full coverage
+        if: github.ref == 'refs/heads/main'
+        run: |
+          df -h
+          AVAILABLE=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          echo "Available space: ${AVAILABLE}G"
+
+      - name: Generate Coverage Report (Full Workspace - Optional)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "Generating full workspace coverage report..."
+          # Only run full workspace coverage on main branch
+          # Exclude heavy directories (benches/, examples/) to save disk space
+          timeout 3000s nix develop --command cargo llvm-cov --workspace \
+            --exclude do-memory-benches \
+            --exclude do-memory-examples \
+            --exclude test-utils \
+            --features do-memory-mcp/oauth \
+            --lcov --output-path lcov-full.info --jobs 4 || \
+            echo "Full coverage timed out, using library-only report"
+          # Use full report if available, otherwise keep library report
+          if [ -f lcov-full.info ]; then
+            mv lcov-full.info lcov.info
+          fi
+        env:
+          RUST_LOG: info
+
+      - name: Upload Coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        with:
+          files: ./lcov.info
+          fail_ci_if_error: false
+          name: rust-self-learning-memory
+          verbose: true
+
+      - name: Coverage Summary
+        run: |
+          echo "=== Coverage Analysis Complete ==="
+          echo "Coverage report uploaded to Codecov"
+          echo "View detailed coverage at: https://codecov.io/gh/${{ github.repository }}"
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: ./lcov.info
+          retention-days: 7

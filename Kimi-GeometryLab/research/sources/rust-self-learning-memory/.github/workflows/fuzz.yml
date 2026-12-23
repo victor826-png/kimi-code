@@ -1,0 +1,119 @@
+name: Fuzzing
+
+on:
+  schedule:
+    - cron: '0 0 * * 0' # Weekly at midnight on Sunday
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Duration to run fuzzing per target (seconds)'
+        required: true
+        default: '300'
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      # Pinned: a floating `nightly` breaks transitive dependencies without a
+      # code change (branches 0.4.5 stopped compiling when core::intrinsics::abort
+      # changed, failing every target as a startup failure). Bump deliberately.
+      RUSTUP_TOOLCHAIN: nightly-2026-09-26  # Override rust-toolchain.toml (1.99.1) for fuzz targets
+      CARGO_PROFILE_RELEASE_LTO: false  # .cargo/config.toml lto="fat" breaks sancov linking (cargo-fuzz#384)
+      FUZZ_DURATION: ${{ github.event.inputs.duration || '300' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # nightly
+        with:
+          toolchain: nightly-2026-09-26
+          components: llvm-tools
+
+      - name: Cache cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: ${{ runner.os }}-cargo-fuzz
+
+      - name: Install cargo-fuzz
+        run: |
+          if ! command -v cargo-fuzz &> /dev/null; then
+            cargo install cargo-fuzz
+          fi
+
+      - name: Fuzz MCP JSON-RPC
+        continue-on-error: true
+        run: |
+          set +e
+          cargo fuzz run fuzz_mcp_jsonrpc -- "-max_total_time=$FUZZ_DURATION"
+          rc=$?
+          set -e
+          echo "fuzz_mcp_jsonrpc=$rc" >> "$RUNNER_TEMP/fuzz-status.txt"
+
+      - name: Fuzz Postcard Roundtrip
+        continue-on-error: true
+        run: |
+          set +e
+          cargo fuzz run fuzz_postcard_roundtrip -- "-max_total_time=$FUZZ_DURATION"
+          rc=$?
+          set -e
+          echo "fuzz_postcard_roundtrip=$rc" >> "$RUNNER_TEMP/fuzz-status.txt"
+
+      - name: Fuzz Search Matchers
+        continue-on-error: true
+        run: |
+          set +e
+          cargo fuzz run fuzz_search_matchers -- "-max_total_time=$FUZZ_DURATION"
+          rc=$?
+          set -e
+          echo "fuzz_search_matchers=$rc" >> "$RUNNER_TEMP/fuzz-status.txt"
+
+      - name: Upload Crash Artifacts
+        # Durable evidence (ADR-079/CIT-A5): upload with always() so crashes
+        # survive even when the run ends non-green. if-no-files-found: ignore
+        # keeps a clean run from failing on a missing directory.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report Fuzz Status
+        # Visible non-green signal (ADR-079/CIT-A5): a green conclusion must
+        # never be the only durable signal. Crashes/timeouts/startup failures
+        # annotate the run and fail this informational job so they cannot be
+        # greenwashed, while remaining non-merge-required.
+        if: always()
+        run: |
+          set -euo pipefail
+          FAILED=0
+          EXPECTED="fuzz_mcp_jsonrpc fuzz_postcard_roundtrip fuzz_search_matchers"
+          REPORTED=""
+          if [ -f "$RUNNER_TEMP/fuzz-status.txt" ]; then
+            while IFS='=' read -r target rc; do
+              REPORTED="$REPORTED $target"
+              if [ "$rc" != "0" ]; then
+                echo "::error::Fuzz target $target exited with status $rc (startup failure, timeout, or crash)"
+                FAILED=1
+              else
+                echo "OK: $target completed with exit 0"
+              fi
+            done < "$RUNNER_TEMP/fuzz-status.txt"
+          fi
+          for target in $EXPECTED; do
+            case " $REPORTED " in
+              *" $target "*) : ;;
+              *) echo "::warning::Fuzz target $target never reported a status (cancelled or skipped) - evidence may be missing"; FAILED=1 ;;
+            esac
+          done
+          if find fuzz/artifacts -type f \( -name 'crash-*' -o -name 'timeout-*' -o -name 'oom-*' \) -print -quit 2>/dev/null | grep -q .; then
+            echo "::error::cargo-fuzz produced crash/timeout/oom artifacts; see the 'fuzz-artifacts' upload. Triage required."
+            FAILED=1
+          fi
+          if [ "$FAILED" = "1" ]; then
+            echo "Fuzz run reported failures - see annotations; evidence uploaded under 'fuzz-artifacts'."
+            exit 1
+          fi
+          echo "No fuzz crashes, timeouts, or startup failures detected."

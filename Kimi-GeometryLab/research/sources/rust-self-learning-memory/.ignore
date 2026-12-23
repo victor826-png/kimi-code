@@ -1,0 +1,26 @@
+# Database and cache files created by examples/tests
+!.agents/
+!*.db
+!*.db-*
+!*.sqlite
+*.sqlite-*
+*.libsql
+*.libsql-*
+!*.turso
+!*.redb
+!*.json
+
+# Memory system files
+!memory*.db
+!memory*.redb
+!memory*.sqlite
+
+# MCP server cache files
+!mcp*.redb
+!mcp*.db
+!mcp*.sqlite
+
+!data/
+!plans/
+
+!*report*

@@ -1,0 +1,29 @@
+{
+  "tests": [
+    {
+      "name": "skill-md-present",
+      "description": "storage-sync skill exists",
+      "exec": "test -f .agents/skills/storage-sync/SKILL.md"
+    },
+    {
+      "name": "has-frontmatter-name",
+      "description": "YAML name frontmatter matches skill",
+      "exec": "rg -q '^name:[[:space:]]*storage-sync' .agents/skills/storage-sync/SKILL.md"
+    },
+    {
+      "name": "documents-backends",
+      "description": "Mentions Turso and redb",
+      "exec": "rg -q 'Turso|turso' .agents/skills/storage-sync/SKILL.md && rg -q 'redb' .agents/skills/storage-sync/SKILL.md"
+    },
+    {
+      "name": "documents-sync-purpose",
+      "description": "Documents cache sync / stale recovery",
+      "exec": "rg -qi 'sync|stale|cache|maintenance' .agents/skills/storage-sync/SKILL.md"
+    },
+    {
+      "name": "no-unguarded-gh-release-create",
+      "description": "Never presents manual gh release create as the ship path (a line that forbids it is allowed)",
+      "exec": "! (rg -n 'gh release create' .agents/skills/storage-sync/SKILL.md | rg -vi 'never|no t|do not|don.t|avoid|forbid|instead')"
+    }
+  ]
+}

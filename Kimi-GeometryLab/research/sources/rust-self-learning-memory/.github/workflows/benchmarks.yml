@@ -1,0 +1,449 @@
+---
+name: Performance Benchmarks
+
+"on":
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'plans/**'
+      - '**/*.md'
+      - '.agents/**'
+      - 'agent_docs/**'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'memory-core/src/**/*.rs'
+      - 'memory-storage-turso/src/**/*.rs'
+      - 'memory-storage-redb/src/**/*.rs'
+      - 'memory-mcp/src/**/*.rs'
+      - 'benches/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/benchmarks.yml'
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Run Benchmarks
+    runs-on: ubuntu-latest
+    # Keep the real job-level filter (skip-benchmarks label); no waiter gate.
+    if: >-
+      !contains(github.event.pull_request.labels.*.name, 'skip-benchmarks')
+    permissions:
+      contents: read
+      actions: write
+    timeout-minutes: 70
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_DIRECT: true
+      JAVY_PLUGIN: "${{ github.workspace }}/do-memory-mcp/javy-plugin.wasm"
+
+    steps:
+      - name: Set build directories
+        shell: bash
+        run: |
+          echo "CARGO_TARGET_DIR=${{ runner.temp }}/cargo-target" >> $GITHUB_ENV
+          echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
+
+      - name: Check disk space with minimum threshold
+        run: |
+          echo "=== Disk Space Check ==="
+          df -h
+          AVAILABLE_GB=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
+          MIN_REQUIRED_GB=10
+          echo "Available: ${AVAILABLE_GB}GB, Required: ${MIN_REQUIRED_GB}GB"
+          if [ "$AVAILABLE_GB" -lt "$MIN_REQUIRED_GB" ]; then
+            echo "❌ ERROR: Insufficient disk space. Have ${AVAILABLE_GB}GB, need ${MIN_REQUIRED_GB}GB"
+            exit 1
+          fi
+          echo "✅ Sufficient disk space available"
+
+      - name: Free disk space (benchmark cleanup)
+        if: runner.os == 'Linux'
+        run: |
+          echo "=== Freeing Disk Space ==="
+          sudo rm -f /swapfile || true
+          sudo apt-get clean || true
+          docker system prune -af || true
+          echo "=== Disk Space After Cleanup ==="
+          df -h
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          job-name: benchmarks
+          save-cache: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          components: rustfmt, clippy
+
+      - name: Install sccache
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c
+        with:
+          tool: sccache
+
+      - name: Cache sccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ runner.os }}-bench-sccache-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bench-sccache-
+
+      - name: Run benchmarks with comprehensive timeout protection
+        timeout-minutes: 55
+        run: |
+           echo "=== Starting Benchmark Suite ==="
+           echo "Start time: $(date)"
+           START_TIME=$(date +%s)
+           MAX_TOTAL_TIME=3000
+
+           mapfile -t bench_names < <(awk '
+             /^\[\[bench\]\]$/ { in_bench = 1; next }
+             /^\[/ && $0 != "[[bench]]" { in_bench = 0 }
+             in_bench && /^[[:space:]]*name[[:space:]]*=/ {
+               split($0, parts, "\"")
+               if (length(parts) >= 2) {
+                 print parts[2]
+               }
+             }
+           ' benches/Cargo.toml)
+
+           if [ "${#bench_names[@]}" -eq 0 ]; then
+             echo "⚠️ No benchmarks discovered from benches/Cargo.toml"
+             exit 1
+           fi
+
+           SUCCESS_COUNT=0
+           FAIL_COUNT=0
+
+           for bench_name in "${bench_names[@]}"; do
+             CURRENT_TIME=$(date +%s)
+             ELAPSED=$((CURRENT_TIME - START_TIME))
+             REMAINING=$((MAX_TOTAL_TIME - ELAPSED))
+
+             if [ "$REMAINING" -lt 60 ]; then
+               echo "⚠️ Approaching overall timeout ($ELAPSED seconds elapsed). Skipping remaining benchmarks."
+               break
+             fi
+
+             timeout="300"
+             case "$bench_name" in
+               storage_operations|concurrent_operations|phase3_retrieval_accuracy)
+                 timeout="900"
+                 ;;
+               phase3_cache_performance|compression_benchmark)
+                 timeout="300"
+                 ;;
+             esac
+
+             if [ "$timeout" -gt "$REMAINING" ]; then
+               timeout="$REMAINING"
+             fi
+
+             echo ""
+             echo "▶️ Running $bench_name benchmark (timeout: ${timeout}s, elapsed: ${ELAPSED}s)..."
+
+             if timeout "$timeout" nix develop --command cargo bench -p do-memory-benches --bench "$bench_name" --quiet 2>/dev/null; then
+               echo "✅ $bench_name completed successfully"
+               SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+             else
+               echo "⚠️ $bench_name timed out or failed, continuing..."
+               FAIL_COUNT=$((FAIL_COUNT + 1))
+             fi
+           done
+
+           END_TIME=$(date +%s)
+           TOTAL_ELAPSED=$((END_TIME - START_TIME))
+           echo ""
+           echo "=== Benchmark Suite Summary ==="
+           echo "Total time: ${TOTAL_ELAPSED}s ($(echo "scale=2; $TOTAL_ELAPSED/60" | bc)m)"
+           echo "Successful: $SUCCESS_COUNT"
+           echo "Failed/Timeout: $FAIL_COUNT"
+           echo "End time: $(date)"
+
+           criterion_dir="$CARGO_TARGET_DIR/criterion"
+           if [ ! -d "$criterion_dir" ] || [ -z "$(find "$criterion_dir" -name "*.json" 2>/dev/null)" ]; then
+             # W2.5: missing Criterion output must block (no dummy soft-pass for CI signal)
+             echo "❌ No Criterion benchmark results found under $criterion_dir"
+             echo "Refusing to generate dummy results for gated benchmark jobs."
+             exit 1
+           else
+             echo "✅ Found benchmark results in $criterion_dir"
+           fi
+
+      - name: Convert Criterion output to bencher format
+        run: |
+           set -euo pipefail
+           # jq is required for reliable Criterion estimates.json parsing (W2.5)
+           if ! command -v jq >/dev/null 2>&1; then
+             sudo apt-get update -qq && sudo apt-get install -y -qq jq
+           fi
+           mkdir -p benchmark_results
+           bench_results_file="benchmark_results/output.txt"
+           criterion_dir="$CARGO_TARGET_DIR/criterion"
+           : > "$bench_results_file"
+           fresh_count=0
+           converted_count=0
+           unparsed_files=()
+           if [ -d "$criterion_dir" ]; then
+             # Only new/estimates.json holds absolute ns for the run just completed.
+             # Criterion also writes base/ (a byte-identical copy of new/) and, when a
+             # previous run exists in the same target dir, change/ (RELATIVE deltas,
+             # e.g. -0.099). Ingesting those as nanosecond means produced duplicate
+             # benchmark names and bogus values (e.g. "-1 ns/iter").
+             while IFS= read -r json_file; do
+               fresh_count=$((fresh_count + 1))
+               bench_name=$(echo "$json_file" | sed "s|$criterion_dir/||" | \
+                 sed 's|/new/estimates.json$||' | sed 's|/.*benchmarks/||' | tr '/' '_')
+               # Prefer jq: Criterion stores mean/std_dev.point_estimate as floats (ns).
+               # Keep 2 decimals instead of flooring: compression_overhead/
+               # without_compression measures ~0.31 ns (the no-op floor) and flooring
+               # silently dropped those 5 benchmarks from every run's dataset.
+               # The action's cargo parser accepts floats (/^test (.+)\.\.\. bench:
+               # \s+([0-9,.]+) (\w+\/\w+) \(\+\/- ([0-9,.]+)\)$/).
+               mean_ns=$(jq -r '(.mean.point_estimate // empty) | (. * 100 | round) / 100' "$json_file" 2>/dev/null || true)
+               std_dev=$(jq -r '(.std_dev.point_estimate // empty) | (. * 100 | round) / 100' "$json_file" 2>/dev/null || true)
+               if [ -z "$mean_ns" ] || [ "$mean_ns" = "null" ]; then
+                 # Fallback for older/nested layouts
+                 mean_ns=$(jq -r '.. | objects | select(has("point_estimate")) | .point_estimate' "$json_file" 2>/dev/null \
+                   | head -1 | awk '{printf "%.2f", $1}')
+               fi
+               if [[ ! "$mean_ns" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+                 unparsed_files+=("$json_file")
+                 continue
+               fi
+               if ! awk -v v="$mean_ns" 'BEGIN{exit !(v + 0 > 0)}'; then
+                 unparsed_files+=("$json_file")
+                 continue
+               fi
+               if [ -n "${std_dev:-}" ] && [ "$std_dev" != "0" ] && [ "$std_dev" != "null" ]; then
+                 echo "test $bench_name ... bench: $mean_ns ns/iter (+/- $std_dev)" >> "$bench_results_file"
+               else
+                 echo "test $bench_name ... bench: $mean_ns ns/iter (+/- 0)" >> "$bench_results_file"
+               fi
+               converted_count=$((converted_count + 1))
+             done < <(find "$criterion_dir" -type f -path '*/new/estimates.json' 2>/dev/null | sort)
+             if [ "${#unparsed_files[@]}" -gt 0 ]; then
+               # A dropped benchmark silently narrows the dataset (observed entry
+               # counts drifting 111↔139), so treat it as a signal failure.
+               echo "❌ ${#unparsed_files[@]} fresh Criterion estimate(s) had no positive ns mean:"
+               printf '   %s\n' "${unparsed_files[@]}"
+               exit 1
+             fi
+             if [ "$converted_count" -ne "$fresh_count" ]; then
+               echo "❌ Converted $converted_count rows from $fresh_count fresh estimates; refusing partial dataset"
+               exit 1
+             fi
+             if [ -s "$bench_results_file" ]; then
+               dup_names=$(awk '{print $2}' "$bench_results_file" | sort | uniq -d)
+               if [ -n "$dup_names" ]; then
+                 # Two sources emitting the same benchmark name would collapse
+                 # silently in the store step (last row wins).
+                 echo "❌ Duplicate benchmark names after conversion:"
+                 echo "$dup_names"
+                 exit 1
+               fi
+               sort "$bench_results_file" -o "$bench_results_file"
+             fi
+           fi
+           echo "Fresh Criterion estimates (new/): $fresh_count"
+           echo "Converted benchmark lines: $converted_count"
+           if [ ! -s "$bench_results_file" ]; then
+             # W2.5: empty converted results block — do not substitute dummy data
+             echo "❌ No converted Criterion estimates; refusing dummy benchmark soft-pass"
+             echo "Listing criterion tree (depth 4):"
+             find "$criterion_dir" -maxdepth 4 -type f 2>/dev/null | head -50 || true
+             exit 1
+           fi
+           echo "Generated benchmark results:"
+           echo "Total benchmark entries: $(wc -l < "$bench_results_file")"
+           head -20 "$bench_results_file"
+
+      - name: Cleanup sccache
+        if: always()
+        run: |
+          sccache --stop-server || true
+          sccache --show-stats || true
+
+      - name: Stage benchmark results for upload
+        run: |
+          set -euo pipefail
+          if [ ! -s benchmark_results/output.txt ]; then
+            echo "❌ benchmark_results/output.txt missing or empty before staging"
+            exit 1
+          fi
+          mkdir -p "${{ runner.temp }}/cargo-target"
+          cp benchmark_results/output.txt "${{ runner.temp }}/cargo-target/output.txt"
+          echo "Staged files for upload:"
+          ls -la "${{ runner.temp }}/cargo-target/" | head -20
+
+      - name: Archive benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: benchmark-results-${{ github.sha }}
+          path: ${{ runner.temp }}/cargo-target/
+          if-no-files-found: error
+          retention-days: 90
+
+  store-benchmark:
+    name: Store Benchmark Results
+    runs-on: ubuntu-latest
+    needs: benchmark
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.benchmark.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Download benchmark results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: benchmark-results-${{ github.sha }}
+          path: .
+      - name: Store benchmark result
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1
+        with:
+          name: Rust Benchmarks
+          tool: 'cargo'
+          output-file-path: output.txt
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          # W2.5 sensitivity kept at 10% for signal: every >=10% delta still posts a
+          # commit comment and cc's @maintainers.
+          alert-threshold: '110%'
+          comment-on-alert: true
+          fail-on-alert: true
+          # Calibration (2026-09-15). Two same-code repeat measurements on the fixed
+          # ingestion pipeline: (a) commits af36e3c1/80dcda16 -> median ratio 1.199,
+          # max 1.72x; (b) one SHA measured twice (04744db9 push vs dispatch) ->
+          # median 1.212, max 2.28x, 0 benchmarks above 3x. Across the 14 stored
+          # pre-fix main runs (1480 comparisons) the envelope reaches 4.00x on a
+          # 5ns timer-floor benchmark (3.82x for means >=1us).
+          # With fail-threshold defaulting to alert-threshold (110%), 13/13 run pairs
+          # breached and the store job failed on every main push; a same-code repeat
+          # (e4a62748) raised 75 alerts on its own.
+          # fail-threshold uses strict '>' (dist/src/write.js: `ratio > failThreshold`),
+          # so 500% keeps >=25% margin over the observed envelope while still failing
+          # closed on catastrophic single-benchmark regressions.
+          # Blocking perf gate stays deterministic: the Retrieval Quality & Cost
+          # Benchmark job runs `eval benchmark --fail-on-regression` against
+          # benches/fixtures/retrieval_baseline.json.
+          fail-threshold: '500%'
+          alert-comment-cc-users: '@maintainers'
+
+  regression-check:
+    name: Check for Performance Regression
+    runs-on: ubuntu-latest
+    needs: benchmark
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.benchmark.result == 'success'
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Download benchmark results (regression check)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: benchmark-results-${{ github.sha }}
+          path: .
+        continue-on-error: true
+
+      - name: Check for regression
+        run: |
+          if [ ! -f "output.txt" ]; then
+            # W2.5: missing artifact is a signal failure, not success
+            echo "❌ No benchmark results found for regression check"
+            exit 1
+          fi
+          echo "✅ Benchmark results found"
+      - name: Comment PR with results
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v7
+        with:
+          script: |
+              const fs = require('fs');
+              if (!fs.existsSync('output.txt')) {
+                const errorMsg = `## Performance Benchmark Results\n\n⚠️ **Benchmark artifacts not available**`;
+                github.rest.issues.createComment({
+                  issue_number: context.issue.number,
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  body: errorMsg
+                });
+                return;
+              }
+              const results = fs.readFileSync('output.txt', 'utf8');
+              const body = `## Performance Benchmark Results\n\n<details><summary>Click to expand</summary>\n\n\`\`\`\n${results}\n\`\`\`\n\n</details>`;
+              github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body: body
+              });
+
+  retrieval-eval-benchmark:
+    name: Retrieval Quality & Cost Benchmark
+    runs-on: ubuntu-latest
+    if: >-
+      !contains(github.event.pull_request.labels.*.name, 'skip-benchmarks')
+    permissions:
+      contents: read
+      actions: write
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          job-name: retrieval-eval-benchmark
+          save-cache: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          components: rustfmt, clippy
+
+      - name: Run retrieval evaluation harness
+        run: |
+          mkdir -p benchmark_results
+          cargo run -p do-memory-cli -- eval benchmark \
+            --fixture benches/fixtures/retrieval_benchmark_corpus.json \
+            --baseline benches/fixtures/retrieval_baseline.json \
+            --fail-on-regression \
+            --output-json benchmark_results/retrieval_eval.json \
+            --output-markdown benchmark_results/retrieval_eval.md
+
+      - name: Archive retrieval evaluation benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: retrieval-eval-results-${{ github.sha }}
+          path: benchmark_results/
+          if-no-files-found: error
+          retention-days: 90

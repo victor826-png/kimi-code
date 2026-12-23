@@ -1,0 +1,185 @@
+[package]
+name = "e2e-tests"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+
+[dependencies]
+# memory-core: Only enable embedding features for tests that specifically test embeddings
+# Most tests don't need ort/tokenizers - keep base features only
+do-memory-core = { path = "../memory-core" }
+do-memory-storage-turso = { path = "../memory-storage-turso" }
+do-memory-storage-redb = { path = "../memory-storage-redb" }
+do-memory-test-utils = { path = "../test-utils", features = ["full"] }
+# memory-mcp: MCP server for tests
+do-memory-mcp = { path = "../memory-mcp" }
+libsql = { workspace = true }
+
+# Optional: Enable for embedding-specific tests only
+# do-memory-core = { path = "../memory-core", features = ["local-embeddings", "openai"] }
+
+[dev-dependencies]
+# Embedding tests - only use when specifically testing embeddings
+# Uncomment only for tests that need ort/tokenizers:
+# do-memory-core = { path = "../memory-core", features = ["local-embeddings", "openai"] }
+
+anyhow.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tempfile.workspace = true
+serial_test = "4.0"
+uuid.workspace = true
+serde_json.workspace = true
+regex = "1.10"
+
+# Architecture testing
+cargo_metadata.workspace = true
+
+# CLI testing (needed for e2e tests)
+assert_cmd = "2.2"
+
+futures = "0.3"
+governor = "0.10"
+sysinfo = "0.40"
+chrono.workspace = true
+insta.workspace = true
+
+
+# Soak tests - long-running stability and load tests
+# These are intentionally disabled by default to avoid CI timeout.
+# Enable with: Uncomment the test blocks below and run with cargo test
+#
+# Priority: P4 (nice-to-have, not blocking)
+# ADR Reference: ADR-027: Strategy for Ignored Tests
+
+[[test]]
+name = "arch_fitness"
+path = "arch_fitness.rs"
+harness = true
+
+[[test]]
+name = "quality_gates"
+path = "quality_gates.rs"
+harness = true
+
+[[test]]
+name = "attribution_integration"
+path = "attribution_integration_test.rs"
+harness = true
+
+[[test]]
+name = "checkpoint_integration"
+path = "checkpoint_integration_test.rs"
+harness = true
+
+[[test]]
+name = "playbook_integration"
+path = "playbook_integration_test.rs"
+harness = true
+
+[[test]]
+name = "hybrid_storage_consistency"
+path = "hybrid_storage_consistency.rs"
+harness = true
+
+[[test]]
+name = "hybrid_storage_recovery"
+path = "hybrid_storage_recovery.rs"
+harness = true
+
+[[test]]
+name = "behaviour_harness"
+path = "behaviour_harness.rs"
+harness = true
+
+# NOTE: These embedding tests use APIs that don't exist or have changed.
+# They have been disabled to fix the build. Re-enable after fixing the API usage.
+# [[test]]
+# name = "embeddings_openai"
+# path = "e2e/embeddings_openai_test.rs"
+# harness = true
+
+# [[test]]
+# name = "embeddings_local"
+# path = "e2e/embeddings_local_test.rs"
+# harness = true
+
+# [[test]]
+# name = "embeddings_cli"
+# path = "e2e/embeddings_cli_test.rs"
+# harness = true
+
+# [[test]]
+# name = "embeddings_mcp"
+# path = "e2e/embeddings_mcp_test.rs"
+# harness = true
+
+# [[test]]
+# name = "embeddings_quality"
+# path = "e2e/embeddings_quality_test.rs"
+# harness = true
+
+# [[test]]
+# name = "embeddings_performance"
+# path = "e2e/embeddings_performance_test.rs"
+# harness = true
+
+# CLI and MCP E2E tests (30+ scenarios for >95% coverage)
+[[test]]
+name = "cli_episode_workflow"
+path = "e2e/cli_episode_workflow.rs"
+harness = true
+
+[[test]]
+name = "cli_pattern_workflow"
+path = "e2e/cli_pattern_workflow.rs"
+
+[[test]]
+name = "mcp_episode_chain"
+path = "e2e/mcp_episode_chain.rs"
+harness = true
+
+[[test]]
+name = "mcp_relationship_chain"
+path = "e2e/mcp_relationship_chain.rs"
+harness = true
+
+[[test]]
+name = "mcp_tag_chain"
+path = "e2e/mcp_tag_chain.rs"
+harness = true
+
+[[test]]
+name = "error_handling"
+path = "e2e/error_handling.rs"
+harness = true
+
+# New comprehensive E2E tests
+[[test]]
+name = "cli_workflows"
+path = "e2e/cli_workflows.rs"
+harness = true
+
+# Compiles the Rust pattern-search block published in README.md.
+[[test]]
+name = "readme_pattern_example"
+path = "readme_pattern_example.rs"
+harness = true
+
+# NOTE: This test uses APIs that don't exist (execute_tool).
+# Disabled to fix the build. Re-enable after implementing the required API.
+# [[test]]
+# name = "mcp_integration"
+# path = "e2e/mcp_integration.rs"
+# harness = true
+
+# Inherit workspace lints
+
+[features]
+default = []
+turso = []
+redb = []
+
+[lints]
+workspace = true

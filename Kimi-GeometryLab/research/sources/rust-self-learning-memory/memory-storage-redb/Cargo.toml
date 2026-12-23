@@ -1,0 +1,61 @@
+[package]
+name = "do-memory-storage-redb"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/d-o-hub/rust-self-learning-memory"
+readme = "README.md"
+description = "redb embedded storage backend for do-memory-core episodic learning system (cache layer)"
+keywords = ["redb", "storage", "cache", "embedded-db", "ai-memory"]
+categories = ["database", "caching"]
+documentation = "https://docs.rs/do-memory-storage-redb"
+
+[dependencies]
+# Core dependencies
+do-memory-core = { path = "../memory-core", version = "0.2.2" }
+
+# Async runtime
+tokio = { workspace = true, features = ["full"] }
+async-trait = { workspace = true }
+
+# Error handling
+anyhow = { workspace = true }
+
+# Serialization
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+
+# Database
+redb = { workspace = true }
+
+# UUID and time
+uuid = { workspace = true }
+chrono = { workspace = true }
+
+# Logging
+tracing = { workspace = true }
+
+# Compression for cache persistence
+# lz4_flex 0.14 gates Vec-based block APIs behind `alloc` (via `std`).
+lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
+
+# Synchronization
+parking_lot = "0.13.0"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = { workspace = true }
+proptest = "1.11"
+# Shared episode-deletion fixture, so the cache and Turso cascade tests seed one
+# graph instead of copying it (issue #1382).
+do-memory-test-utils = { path = "../test-utils", features = ["redb"] }
+
+# In-process memory operations - focus on unsafe code and memory safety
+
+# Inherit workspace lints
+
+[lints]
+workspace = true

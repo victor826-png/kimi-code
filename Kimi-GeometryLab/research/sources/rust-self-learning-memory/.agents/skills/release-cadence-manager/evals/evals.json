@@ -1,0 +1,29 @@
+{
+  "tests": [
+    {
+      "name": "skill-md-present",
+      "description": "release-cadence-manager skill exists",
+      "exec": "test -f .agents/skills/release-cadence-manager/SKILL.md"
+    },
+    {
+      "name": "has-frontmatter-name",
+      "description": "YAML name frontmatter matches skill",
+      "exec": "rg -q '^name:[[:space:]]*release-cadence-manager' .agents/skills/release-cadence-manager/SKILL.md"
+    },
+    {
+      "name": "documents-detect",
+      "description": "Documents detect action / drift detection",
+      "exec": "rg -q 'detect|drift' .agents/skills/release-cadence-manager/SKILL.md"
+    },
+    {
+      "name": "documents-cli-script",
+      "description": "References release-cadence-manager.sh",
+      "exec": "rg -q 'release-cadence-manager\\.sh' .agents/skills/release-cadence-manager/SKILL.md && test -f ./scripts/release-cadence-manager.sh"
+    },
+    {
+      "name": "no-manual-ship",
+      "description": "Teaches the canonical ship command and never presents manual release creation as the ship path (a mention that forbids it is allowed)",
+      "exec": "rg -q 'release-manager\\.sh ship --execute' .agents/skills/release-cadence-manager/SKILL.md && ! (rg -n 'gh release create' .agents/skills/release-cadence-manager/SKILL.md | rg -vi 'never|no t|do not|don.t|avoid|forbid|instead')"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+# Pre-commit hooks for CI parity
+# Install: ./scripts/install-hooks.sh   (equivalently: pip install pre-commit, then
+#          pre-commit install --hook-type pre-commit --hook-type commit-msg)
+# Run manually: pre-commit run --all-files
+# Run the opt-in heavy hooks: pre-commit run --hook-stage manual --all-files
+
+repos:
+  - repo: local
+    hooks:
+      # Format check - matches CI 'cargo fmt --all -- --check'
+      - id: fmt
+        name: Format (cargo fmt)
+        entry: cargo fmt --all -- --check
+        language: system
+        pass_filenames: false
+
+      # LOC invariant - do-harness 'loc' sensor (scripts/check-loc.sh)
+      # Also available standalone: do-harness verify --only loc
+      - id: loc
+        name: LOC (<=500 per source file)
+        entry: bash scripts/check-loc.sh
+        language: system
+        pass_filenames: false
+      # Guard commit messages against GitHub's CI-suppression tokens.
+      - id: commit-ci-tokens
+        name: Commit message CI tokens
+        entry: bash scripts/check-commit-ci-tokens.sh --file
+        language: system
+        stages: [commit-msg]
+
+      # Clippy on lib + tests - matches CI quick-check.yml.
+      # Kept in the manual stage: two workspace clippy passes per commit is minutes of
+      # latency, which is why these hooks went uninstalled and AGENTS.md described the
+      # commit subset as "fmt + loc". Run them explicitly with
+      # `pre-commit run --hook-stage manual --all-files`, or via ./scripts/code-quality.sh.
+      - id: clippy-lib
+        name: Clippy (lib)
+        entry: cargo clippy --lib -- -D warnings -A clippy::expect_used -A clippy::uninlined_format_args -A clippy::unwrap_used
+        language: system
+        pass_filenames: false
+        stages: [manual]
+
+      - id: clippy-tests
+        name: Clippy (tests)
+        entry: cargo clippy --tests -- -D warnings -A clippy::expect_used -A clippy::uninlined_format_args -A clippy::unwrap_used
+        language: system
+        pass_filenames: false
+        stages: [manual]
+
+  # Optional: Standard hooks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--unsafe]
+      - id: check-toml
+      - id: check-merge-conflict
+
+  # Commit message linting
+  - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
+    rev: v9.5.0
+    hooks:
+      - id: commitlint
+        stages: [commit-msg]
+        additional_dependencies: ['@commitlint/config-conventional']
+
+
+  # Shell script linting
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
+    hooks:
+      - id: shellcheck
+        # `style` is the lowest shellcheck tier, and the threshold has to sit at or
+        # below the one the required Codacy check uses: Codacy gates on *new* issues at
+        # any severity, and pre-commit only ever passes the files this commit touched,
+        # so the two scopes match. At `warning` the SC2030/SC2031/SC2086 classes are
+        # invisible locally and the required check is the first place that says so.
+        # There is deliberately no .shellcheckrc: shellcheck ignores a `severity=` key
+        # there, so the threshold can only live in these args; `source-path=SCRIPTDIR`
+        # would fix 0 findings (SC1091 only appears under `-x`, which neither this hook
+        # nor Codacy passes); and a global `disable=` would mute exactly the classes
+        # this raise exists to catch. Recorded here because an absent file is otherwise
+        # indistinguishable from an unmade decision.
+        args: ['--severity=style']
+        files: '^scripts/.*\.sh$'
+
+  # YAML linting
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1
+    hooks:
+      - id: yamllint
+        args: ['-c', '.yamllint.yml', '--strict']
+        files: '\.(ya?ml)$'
+        exclude: '(node_modules/|\.github/workflows/)'

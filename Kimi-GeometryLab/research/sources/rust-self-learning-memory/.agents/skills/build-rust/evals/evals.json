@@ -1,0 +1,29 @@
+{
+  "tests": [
+    {
+      "name": "skill-md-present",
+      "description": "build-rust skill exists",
+      "exec": "test -f .agents/skills/build-rust/SKILL.md"
+    },
+    {
+      "name": "has-frontmatter-name",
+      "description": "YAML name frontmatter matches skill",
+      "exec": "rg -q '^name:[[:space:]]*build-rust' .agents/skills/build-rust/SKILL.md"
+    },
+    {
+      "name": "documents-build-script",
+      "description": "References ./scripts/build-rust.sh",
+      "exec": "rg -q 'scripts/build-rust\\.sh' .agents/skills/build-rust/SKILL.md && test -x ./scripts/build-rust.sh"
+    },
+    {
+      "name": "documents-modes",
+      "description": "Documents dev/release/check modes",
+      "exec": "rg -q 'dev' .agents/skills/build-rust/SKILL.md && rg -q 'release' .agents/skills/build-rust/SKILL.md && rg -q 'check' .agents/skills/build-rust/SKILL.md"
+    },
+    {
+      "name": "no-unguarded-gh-release-create",
+      "description": "Never presents manual gh release create as the ship path (a line that forbids it is allowed)",
+      "exec": "! (rg -n 'gh release create' .agents/skills/build-rust/SKILL.md | rg -vi 'never|no t|do not|don.t|avoid|forbid|instead')"
+    }
+  ]
+}
